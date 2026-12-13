@@ -37,6 +37,19 @@ ERR_RED = "#e06060"
 MONO = ("Consolas", 12); UI = ("Verdana", 12)
 BOLD = ("Verdana", 12, "bold"); HEAD = ("Verdana", 14, "bold")
 
+
+class _ScrollableFrame(ctk.CTkScrollableFrame):
+    """Scrollable frame that ignores wheel events whose widget is a Tcl path.
+
+    File dialogs and some Tk widgets deliver ``event.widget`` as a str.
+    CustomTkinter 6.0.0 then crashes in ``_check_if_valid_scroll``.
+    """
+
+    def _check_if_valid_scroll(self, widget):
+        if not isinstance(widget, tk.Misc):
+            return False
+        return super()._check_if_valid_scroll(widget)
+
 # ── VFX parser ────────────────────────────────────────────────────────────────
 _BLOCK = 196608  # LZ4 decompressed block size (192 KB)
 
@@ -1335,7 +1348,7 @@ class App(ctk.CTk):
         f = self.tabview.tab("Extract")
 
         # Scrollable area
-        self._ext_scroll = ctk.CTkScrollableFrame(f, fg_color="transparent")
+        self._ext_scroll = _ScrollableFrame(f, fg_color="transparent")
         self._ext_scroll.pack(fill="both", expand=True)
         inner = self._ext_scroll
 
@@ -2022,7 +2035,7 @@ class App(ctk.CTk):
 
 
 # ── Global exception handler (prints to terminal) ────────────────────────────
-def _handle_exception(exc, val, tb):
+def _handle_exception(self, exc, val, tb):
     traceback.print_exception(exc, val, tb)
     print(f"\n[FATAL] {exc.__name__}: {val}", flush=True)
 
