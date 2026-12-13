@@ -8,14 +8,17 @@ Formats:
 
 Mod workflow:
   1. Open game folder (contains content.vfx + content##.vfs0)
+     On Linux: Steam → …/steamapps/common/<game>  (native depot)
   2. Browse / extract files
   3. Drop modified files into a mod folder (preserving directory structure)
   4. Build Mod → creates content_mod.vfs0 + patched content.vfx
+  5. Install into the Steam game folder and launch the native build with
+     Steam Linux Runtime 1.0 (scout) — not Proton
 """
 
-import os, struct, math, threading, shutil, queue, time, json, csv, io, traceback
+import os, struct, math, threading, shutil, queue, time, json, csv, io, traceback, re
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog, messagebox, font as tkfont
 import customtkinter as ctk
 
 LZ4_OK = False
@@ -34,8 +37,130 @@ DIM = "#636876"
 OK_GREEN = "#6cc87a"
 ERR_RED = "#e06060"
 
-MONO = ("Consolas", 12); UI = ("Verdana", 12)
-BOLD = ("Verdana", 12, "bold"); HEAD = ("Verdana", 14, "bold")
+def _pick_font(preferred: list[str], size: int, weight: str = "normal") -> tuple:
+    """Pick the first installed family (Windows fonts often missing on Linux)."""
+    available = {name.lower() for name in tkfont.families()}
+    for name in preferred:
+        if name.lower() in available:
+            return (name, size, weight) if weight != "normal" else (name, size)
+    fallback = preferred[-1]
+    return (fallback, size, weight) if weight != "normal" else (fallback, size)
+
+
+# Resolved after a root Tk exists (see App.__init__).
+MONO = ("DejaVu Sans Mono", 12)
+UI = ("DejaVu Sans", 12)
+BOLD = ("DejaVu Sans", 12, "bold")
+HEAD = ("DejaVu Sans", 14, "bold")
+
+
+STEAM_METRO_GAMES = (
+    ("Metro 2033 Redux", "286690"),
+    ("Metro Last Light Redux", "287390"),
+)
+
+
+def _steam_roots() -> list[str]:
+    home = os.path.expanduser("~")
+    candidates = [
+        os.path.join(home, ".steam", "steam"),
+        os.path.join(home, ".local", "share", "Steam"),
+        os.path.join(home, ".var", "app", "com.valvesoftware.Steam",
+                     ".local", "share", "Steam"),
+        os.path.join(home, ".steam", "root"),
+    ]
+    roots, seen = [], set()
+    for root in candidates:
+        real = os.path.realpath(root) if os.path.isdir(root) else None
+        if real and real not in seen:
+            seen.add(real)
+            roots.append(real)
+    return roots
+
+
+def _steam_library_paths() -> list[str]:
+    """Return Steam library roots from libraryfolders.vdf (+ default steamapps)."""
+    libs, seen = [], set()
+
+    def add(path: str):
+        if not path:
+            return
+        real = os.path.realpath(os.path.expanduser(path.strip('"').replace("\\\\", "\\")))
+        if os.path.isdir(real) and real not in seen:
+            seen.add(real)
+            libs.append(real)
+
+    for root in _steam_roots():
+        add(root)
+        vdf = os.path.join(root, "steamapps", "libraryfolders.vdf")
+        if not os.path.isfile(vdf):
+            continue
+        try:
+            text = open(vdf, "r", encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+        for m in re.finditer(r'"path"\s+"([^"]+)"', text):
+            add(m.group(1))
+    return libs
+
+
+def detect_game_runtime(game_dir: str) -> str:
+    """
+    Classify a Metro Redux install folder.
+      native  — Linux binary (Steam Linux Runtime 1.0 / scout)
+      proton  — Windows build under Proton
+      unknown — incomplete / missing markers
+    """
+    if not game_dir or not os.path.isdir(game_dir):
+        return "unknown"
+    try:
+        names = os.listdir(game_dir)
+    except OSError:
+        names = []
+    native = (
+        os.path.isfile(os.path.join(game_dir, "metro"))
+        or os.path.isfile(os.path.join(game_dir, "libsteam_api.so"))
+        or any(fn.endswith(".ogl") for fn in names
+               if os.path.isfile(os.path.join(game_dir, fn)))
+    )
+    windows = (
+        os.path.isfile(os.path.join(game_dir, "metro.exe"))
+        or os.path.isfile(os.path.join(game_dir, "steam_api64.dll"))
+        or os.path.isfile(os.path.join(game_dir, "steam_api.dll"))
+    )
+    if native and not windows:
+        return "native"
+    if windows and not native:
+        return "proton"
+    if native and windows:
+        return "mixed"
+    return "unknown"
+
+
+def discover_steam_metro_games() -> list[dict]:
+    """Find Metro Redux installs under Steam libraries."""
+    found, seen = [], set()
+    for lib in _steam_library_paths():
+        common = os.path.join(lib, "steamapps", "common")
+        if not os.path.isdir(common):
+            continue
+        for name, appid in STEAM_METRO_GAMES:
+            path = os.path.join(common, name)
+            real = os.path.realpath(path)
+            if real in seen or not os.path.isdir(path):
+                continue
+            vfx = os.path.join(path, "content.vfx")
+            if not os.path.isfile(vfx):
+                # Incomplete download / Proton depot swap without data yet
+                continue
+            seen.add(real)
+            found.append({
+                "name": name,
+                "appid": appid,
+                "path": path,
+                "runtime": detect_game_runtime(path),
+            })
+    return found
 
 
 class _ScrollableFrame(ctk.CTkScrollableFrame):
@@ -71,6 +196,7 @@ def parse_vfx(path: str) -> dict:
       archives   : list of archive dicts  {fname, folders, arc_len}
       dir1       : list of entry dicts    {type, name, …}
       dir2_raw   : bytes  (dir2 entries, 16 bytes each, copied verbatim)
+      tail_raw   : bytes  (opaque bytes after dir2 — required by the game)
       guid       : bytes (16)
       num_dir2   : int
       path, dir  : str
@@ -127,12 +253,16 @@ def parse_vfx(path: str) -> dict:
             break  # malformed
 
     # Dir2: 16 bytes each, no filenames — copy verbatim
-    dir2_raw = data[pos:pos + num_dir2 * 16]
+    dir2_end = pos + num_dir2 * 16
+    dir2_raw = data[pos:dir2_end]
+    # Trailing table (~4 bytes × num_dir2 + padding). The native Linux
+    # binary crashes in vfs::package_registry::load_tree if this is missing.
+    tail_raw = data[dir2_end:]
 
     return {"ver1": ver1, "ver2": ver2, "guid": guid,
             "num_archives": num_archives, "num_dir1": num_dir1,
             "num_dir2": num_dir2, "archives": archives,
-            "dir1": dir1, "dir2_raw": dir2_raw,
+            "dir1": dir1, "dir2_raw": dir2_raw, "tail_raw": tail_raw,
             "path": path, "dir": os.path.dirname(path)}
 
 
@@ -199,37 +329,29 @@ def extract_file(vfs_path: str, offset: int, comp: int, decomp: int) -> bytes:
 
 # ── VFS0 packer ───────────────────────────────────────────────────────────────
 
-def _pack_raw_blocks(data: bytes) -> tuple[bytes, int, int]:
-    """
-    Pack data as uncompressed LZ4 blocks (comp == decomp per block → raw).
-    Returns (block_bytes, comp_total, decomp_total).
-    comp_total = sum of (blk_size+8) for all blocks.
-    """
-    buf = bytearray()
-    for i in range(0, len(data), _BLOCK):
-        chunk = data[i:i + _BLOCK]
-        size  = len(chunk)
-        buf  += struct.pack("<II", size + 8, size + 8) + chunk
-    comp_total = len(buf)
-    return bytes(buf), comp_total, len(data)
-
-
 def create_vfs0(files: list[tuple[str, bytes]], out_path: str, guid: bytes) -> list[dict]:
     """
     Create a new VFS0 archive.
     files = [(game_path, file_bytes), …]   (game_path for reference only)
     Returns list of dicts {path, offset, comp, decomp} for VFX patching.
     guid must be the 16-byte GUID from content.vfx.
+
+    Storage: file-level raw (comp == decomp). ~76% of vanilla Redux files use
+    this mode; the native Linux binary accepts it without entering the LZ4
+    stream decompressor.
     """
     entries = []
     data_buf = bytearray()
 
     for game_path, file_bytes in files:
         offset = len(data_buf)
-        blocks, comp, decomp = _pack_raw_blocks(file_bytes)
-        data_buf += blocks
+        # Prefer raw file storage (comp == decomp). It matches the common
+        # vanilla case and avoids LZ4_decompress_fast_withPrefix64k crashes
+        # from incorrectly framed "uncompressed" linked blocks.
+        data_buf += file_bytes
+        size = len(file_bytes)
         entries.append({"path": game_path, "offset": offset,
-                        "comp": comp, "decomp": decomp})
+                        "comp": size, "decomp": size})
 
     # Footer: num_dir2=0 + 0x10 + GUID
     footer = struct.pack("<II", 0, 0x10) + guid
@@ -268,18 +390,26 @@ def _ser_entry(e: dict, arc_id_override: int | None = None,
 
 
 def write_vfx(vfx: dict, new_archive: dict | None,
-              updates: dict[int, dict]) -> bytes:
+              updates: dict[int, dict],
+              replace_arc_id: int | None = None) -> bytes:
     """
     Serialise a complete VFX file.
-    vfx         : result of parse_vfx()
-    new_archive : {fname, arc_len} to append, or None
-    updates     : {entry_idx: {arc_id, offset, comp, decomp}} overrides
+    vfx            : result of parse_vfx()
+    new_archive    : {fname, arc_len} to append/replace, or None
+    updates        : {entry_idx: {arc_id, offset, comp, decomp}} overrides
+    replace_arc_id : if set, overwrite that archive slot instead of appending
     """
     archives = list(vfx["archives"])
     if new_archive:
-        archives.append({"fname": new_archive["fname"],
-                         "folders": [],
-                         "arc_len": new_archive["arc_len"]})
+        entry = {"fname": new_archive["fname"],
+                 "folders": list(new_archive.get("folders") or []),
+                 "arc_len": new_archive["arc_len"]}
+        if replace_arc_id is not None and 0 <= replace_arc_id < len(archives):
+            # Keep existing folder tags when rebuilding the same mod archive.
+            entry["folders"] = list(archives[replace_arc_id].get("folders") or [])
+            archives[replace_arc_id] = entry
+        else:
+            archives.append(entry)
     num_archives = len(archives)
 
     # Header
@@ -304,8 +434,32 @@ def write_vfx(vfx: dict, new_archive: dict | None,
                           comp_override=ov.get("comp"),
                           decomp_override=ov.get("decomp"))
 
-    # Dir2 (verbatim)
+    # Dir2 (verbatim) + opaque tail required by package_registry::load_tree
     buf += vfx["dir2_raw"]
+    tail = vfx.get("tail_raw") or b""
+    if not tail:
+        # Recover from a truncated VFX using the vanilla backup next to it.
+        src = vfx.get("path")
+        candidates = []
+        if src:
+            candidates.append(src + ".vanilla.bak")
+            candidates.append(src)
+        for candidate in candidates:
+            if candidate and os.path.isfile(candidate):
+                try:
+                    recovered = parse_vfx(candidate).get("tail_raw") or b""
+                except Exception:
+                    recovered = b""
+                if recovered:
+                    tail = recovered
+                    break
+        if not tail:
+            raise ValueError(
+                "content.vfx is missing the trailing directory table "
+                f"(~{4 * vfx['num_dir2']} bytes after dir2). "
+                "Restore content.vfx.vanilla.bak or verify game files in Steam "
+                "before building a mod.")
+    buf += tail
     return buf
 
 
@@ -1078,10 +1232,18 @@ class App(ctk.CTk):
         self.geometry("1100x700")
         self.minsize(860, 540)
 
+        global MONO, UI, BOLD, HEAD
+        MONO = _pick_font(["Consolas", "DejaVu Sans Mono", "Noto Sans Mono",
+                           "FreeMono", "monospace"], 12)
+        UI = _pick_font(["Verdana", "DejaVu Sans", "Noto Sans", "Sans"], 12)
+        BOLD = _pick_font(["Verdana", "DejaVu Sans", "Noto Sans", "Sans"], 12, "bold")
+        HEAD = _pick_font(["Verdana", "DejaVu Sans", "Noto Sans", "Sans"], 14, "bold")
+
         self._vfx:       dict | None = None
         self._pmap:      dict        = {}
         self._pmap_full: dict        = {}
         self._logq = queue.Queue()
+        self._steam_games = discover_steam_metro_games()
 
         self._build()
         self._style_treeview()
@@ -1107,9 +1269,11 @@ class App(ctk.CTk):
         hdr = ctk.CTkFrame(self, fg_color="#1a1d24", corner_radius=0, height=48)
         hdr.pack(fill="x")
         hdr.pack_propagate(False)
-        ctk.CTkLabel(hdr, text="METRO REDUX", font=("Verdana", 15, "bold"),
+        ctk.CTkLabel(hdr, text="METRO REDUX", font=_pick_font(
+                         ["Verdana", "DejaVu Sans", "Noto Sans", "Sans"], 15, "bold"),
                      text_color="#e2e4e8").pack(side="left", padx=16)
-        ctk.CTkLabel(hdr, text="Mod Tools", font=("Verdana", 13),
+        ctk.CTkLabel(hdr, text="Mod Tools", font=_pick_font(
+                         ["Verdana", "DejaVu Sans", "Noto Sans", "Sans"], 13),
                      text_color="#636876").pack(side="left", padx=(0, 12))
         lz4_txt = "lz4 ready" if LZ4_OK else "lz4 missing"
         lz4_clr = "#6cc87a" if LZ4_OK else "#e06060"
@@ -1147,6 +1311,8 @@ class App(ctk.CTk):
                       command=self._open_game).pack(side="left", padx=(10, 4), pady=8)
         ctk.CTkButton(tb, text="Open VFS0 file", width=120,
                       command=self._open_vfs0).pack(side="left", padx=4, pady=8)
+        ctk.CTkButton(tb, text="Steam games", width=110,
+                      command=self._open_steam_game).pack(side="left", padx=4, pady=8)
         self._gdir_lbl = ctk.CTkLabel(tb, text="No folder loaded", font=MONO,
                                        text_color="#636876")
         self._gdir_lbl.pack(side="left", padx=12)
@@ -1197,6 +1363,90 @@ class App(ctk.CTk):
         d = filedialog.askdirectory(title="Select game data folder (contains content.vfx)")
         if not d: return
         self._load_game(d)
+
+    def _runtime_label(self, runtime: str) -> str:
+        return {
+            "native": "native · Steam Linux Runtime 1.0 (scout)",
+            "proton": "Proton / Windows depot",
+            "mixed":  "mixed native+Windows files",
+            "unknown": "unknown layout",
+        }.get(runtime, runtime)
+
+    def _pick_steam_game(self) -> dict | None:
+        """Show a chooser for discovered Steam Metro installs."""
+        self._steam_games = discover_steam_metro_games()
+        games = self._steam_games
+        if not games:
+            messagebox.showinfo(
+                "Steam",
+                "No Metro Redux install with content.vfx was found under Steam.\n\n"
+                "Expected folders like:\n"
+                "  …/steamapps/common/Metro 2033 Redux\n"
+                "  …/steamapps/common/Metro Last Light Redux\n\n"
+                "For the native Linux build, in Steam use Compatibility → "
+                "Steam Linux Runtime 1.0 (scout) (do not force Proton).")
+            return None
+
+        result: list[dict | None] = [None]
+        dlg = ctk.CTkToplevel(self)
+        dlg.title("Steam Metro installs")
+        dlg.resizable(False, False)
+        dlg.transient(self)
+        dlg.grab_set()
+        dlg.geometry("620x280")
+        ctk.CTkLabel(dlg, text="Select a Steam install", font=HEAD,
+                     text_color="#e2e4e8").pack(pady=(14, 4), padx=14, anchor="w")
+        ctk.CTkLabel(
+            dlg,
+            text="Native Linux builds run under Steam Linux Runtime 1.0 (scout).",
+            font=UI, text_color="#636876").pack(padx=14, anchor="w")
+
+        box = _ScrollableFrame(dlg, fg_color="transparent", height=160)
+        box.pack(fill="both", expand=True, padx=10, pady=8)
+
+        def choose(g):
+            result[0] = g
+            dlg.destroy()
+
+        for g in games:
+            row = ctk.CTkFrame(box, fg_color="#1a1d24", corner_radius=6)
+            row.pack(fill="x", pady=3, padx=4)
+            ctk.CTkButton(row, text="Open", width=70,
+                          command=lambda gg=g: choose(gg)).pack(
+                side="right", padx=10, pady=10)
+            text = ctk.CTkFrame(row, fg_color="transparent")
+            text.pack(side="left", fill="x", expand=True)
+            ctk.CTkLabel(
+                text,
+                text=f"{g['name']}  ·  {self._runtime_label(g['runtime'])}",
+                font=UI, text_color="#e2e4e8", anchor="w"
+            ).pack(fill="x", padx=10, pady=(6, 0))
+            ctk.CTkLabel(
+                text, text=g["path"], font=MONO, text_color="#636876", anchor="w"
+            ).pack(fill="x", padx=10, pady=(0, 6))
+
+        ctk.CTkButton(dlg, text="Cancel", width=80, fg_color="#3a3f4b",
+                      hover_color="#4a4f5b",
+                      command=dlg.destroy).pack(pady=(0, 12))
+        dlg.wait_window()
+        return result[0]
+
+    def _open_steam_game(self):
+        g = self._pick_steam_game()
+        if not g:
+            return
+        self._log(
+            f"Steam: {g['name']} ({self._runtime_label(g['runtime'])})", "hd")
+        if g["runtime"] == "proton":
+            self._log(
+                "  Tip: this looks like a Proton/Windows depot. "
+                "Mods still install into the game folder, but the native "
+                "Linux build uses Steam Linux Runtime 1.0 (scout).", "dim")
+        elif g["runtime"] == "native":
+            self._log(
+                "  Native Linux install — launch with Steam Linux Runtime 1.0 "
+                "(scout), not Proton.", "dim")
+        self._load_game(g["path"])
 
     def _open_vfs0(self):
         p = filedialog.askopenfilename(
@@ -1270,8 +1520,10 @@ class App(ctk.CTk):
         self._pmap      = pmap
         self._pmap_full = pmap
         n = len(pmap)
+        runtime = detect_game_runtime(vfx["dir"])
         self._gdir_lbl.configure(text=vfx["dir"], text_color="#e2e4e8")
         self._log(f"  {vfx['num_archives']} archives · {n:,} files · GUID {vfx['guid'].hex()[:16]}…", "dim")
+        self._log(f"  Install: {self._runtime_label(runtime)}", "dim")
         self._populate_file_tree(list(pmap.items()))
         self._status(f"Loaded {n:,} files from {os.path.basename(vfx['dir'])}")
         self._extract_all_lbl.configure(text=f"{n:,} files")
@@ -1771,7 +2023,8 @@ class App(ctk.CTk):
         ctk.CTkLabel(f, text="content_mod.vfs0 + patched content.vfx",
                      font=MONO, text_color="#636876", anchor="w").pack(fill="x", padx=14)
         ctk.CTkLabel(f, text="Place modified files in a folder keeping the same "
-                     "directory structure as the game.",
+                     "directory structure as the game. On Linux, install into the "
+                     "native Steam folder and run with Steam Linux Runtime 1.0 (scout).",
                      font=UI, text_color="#636876", anchor="w").pack(fill="x", padx=14, pady=(0, 6))
 
         # Fields card
@@ -1782,7 +2035,7 @@ class App(ctk.CTk):
         self._out_dir_var  = ctk.StringVar()
         self._arc_name_var = ctk.StringVar(value="content_mod.vfs0")
 
-        def _field(parent, label, var, browse_cmd=None):
+        def _field(parent, label, var, browse_cmd=None, extra_cmd=None, extra_label="Steam"):
             row = ctk.CTkFrame(parent, fg_color="transparent")
             row.pack(fill="x", pady=4, padx=10)
             ctk.CTkLabel(row, text=label, width=120, anchor="w", font=UI,
@@ -1791,16 +2044,32 @@ class App(ctk.CTk):
             if browse_cmd:
                 ctk.CTkButton(row, text="Browse", width=70,
                               command=browse_cmd).pack(side="left")
+            if extra_cmd:
+                ctk.CTkButton(row, text=extra_label, width=70,
+                              command=extra_cmd).pack(side="left", padx=(4, 0))
+
+        def _steam_into_game_field():
+            g = self._pick_steam_game()
+            if g:
+                self._game_dir_var.set(g["path"])
+                if not self._out_dir_var.get().strip():
+                    self._out_dir_var.set(g["path"])
+                if not self._vfx:
+                    self._load_game(g["path"])
 
         _field(card, "Game folder", self._game_dir_var,
                browse_cmd=lambda: self._game_dir_var.set(
-                   filedialog.askdirectory() or self._game_dir_var.get()))
+                   filedialog.askdirectory() or self._game_dir_var.get()),
+               extra_cmd=_steam_into_game_field)
         _field(card, "Mod files", self._mod_dir_var,
                browse_cmd=lambda: self._mod_dir_var.set(
                    filedialog.askdirectory() or self._mod_dir_var.get()))
         _field(card, "Output folder", self._out_dir_var,
                browse_cmd=lambda: self._out_dir_var.set(
-                   filedialog.askdirectory() or self._out_dir_var.get()))
+                   filedialog.askdirectory() or self._out_dir_var.get()),
+               extra_cmd=lambda: self._out_dir_var.set(
+                   self._game_dir_var.get().strip() or self._out_dir_var.get()),
+               extra_label="= Game")
         _field(card, "Archive name", self._arc_name_var)
 
         # Scan
@@ -1828,8 +2097,10 @@ class App(ctk.CTk):
         bb.pack(fill="x", padx=14, pady=6)
         ctk.CTkButton(bb, text="Build Mod", width=120,
                       command=self._build_mod).pack(side="left")
-        ctk.CTkLabel(bb, text="Creates .vfs0 and patched .vfx in output folder",
-                     font=MONO, text_color="#636876").pack(side="left", padx=12)
+        ctk.CTkButton(bb, text="Install to game", width=120,
+                      command=self._install_mod_to_game).pack(side="left", padx=8)
+        ctk.CTkLabel(bb, text="Build → copy .vfs0 + .vfx into the Steam game folder",
+                     font=MONO, text_color="#636876").pack(side="left", padx=4)
 
         self._mod_prog = ctk.CTkProgressBar(f, height=4)
         self._mod_prog.pack(fill="x", padx=14, pady=(0, 4))
@@ -1934,7 +2205,15 @@ class App(ctk.CTk):
             try:
                 vfs_out  = os.path.join(out_dir, arc_name)
                 vfx_out  = os.path.join(out_dir, "content.vfx")
-                new_arc_id = self._vfx["num_archives"]  # 0-based index of new archive
+
+                # Reuse an existing mod archive slot when rebuilding a patched VFX
+                replace_arc_id = None
+                for i, a in enumerate(self._vfx["archives"]):
+                    if a["fname"].lower() == arc_name.lower():
+                        replace_arc_id = i
+                        break
+                new_arc_id = (replace_arc_id if replace_arc_id is not None
+                              else self._vfx["num_archives"])
 
                 # Build list of (game_path, file_bytes)
                 files_to_pack = []
@@ -1948,12 +2227,14 @@ class App(ctk.CTk):
                 entries_info = create_vfs0(files_to_pack, vfs_out, self._vfx["guid"])
                 arc_len = os.path.getsize(vfs_out)
                 self._log(f"  → {arc_name}  ({_fmt(arc_len)})", "ok")
+                if replace_arc_id is not None:
+                    self._log(f"  reusing archive slot #{replace_arc_id}", "dim")
 
                 # Build update map for VFX
                 updates = {}
-                path_to_entry = {r: (l, i) for r, l, i in matched}
+                path_to_entry = {r: i for r, _loc, i in matched}
                 for ei, (rel, data) in zip(entries_info, files_to_pack):
-                    _, _, idx = path_to_entry[rel]
+                    idx = path_to_entry[rel]
                     updates[idx] = {
                         "arc_id": new_arc_id,
                         "offset": ei["offset"],
@@ -1964,9 +2245,24 @@ class App(ctk.CTk):
                 # Write patched VFX
                 self._log("Patching content.vfx…", "ok")
                 new_arc = {"fname": arc_name, "arc_len": arc_len}
-                vfx_bytes = write_vfx(self._vfx, new_arc, updates)
+                vfx_bytes = write_vfx(self._vfx, new_arc, updates,
+                                      replace_arc_id=replace_arc_id)
+                # Never clobber a vanilla VFX without a one-time backup.
+                if (os.path.isfile(vfx_out)
+                        and os.path.realpath(vfx_out) == os.path.realpath(
+                            os.path.join(self._vfx["dir"], "content.vfx"))):
+                    bak = vfx_out + ".vanilla.bak"
+                    if not os.path.isfile(bak):
+                        shutil.copy2(vfx_out, bak)
+                        self._log(f"  backup → {os.path.basename(bak)}", "dim")
                 open(vfx_out, "wb").write(vfx_bytes)
                 self._log(f"  → content.vfx  ({_fmt(len(vfx_bytes))})", "ok")
+
+                runtime = detect_game_runtime(out_dir)
+                if runtime == "native":
+                    self._log(
+                        "  Native Linux folder — launch the game with "
+                        "Steam Linux Runtime 1.0 (scout).", "dim")
 
                 msg = f"Mod built: {len(matched)} files  →  {out_dir}"
                 self._log("✓ " + msg, "ok")
@@ -1980,6 +2276,70 @@ class App(ctk.CTk):
                 self.after(0, self._stop_prog)
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _install_mod_to_game(self):
+        """Copy built content_mod.vfs0 + content.vfx into the Steam game folder."""
+        game_dir = self._resolve_game_dir()
+        out_dir = self._out_dir_var.get().strip()
+        arc_name = self._arc_name_var.get().strip() or "content_mod.vfs0"
+
+        if not game_dir or not os.path.isdir(game_dir):
+            g = self._pick_steam_game()
+            if not g:
+                return
+            game_dir = g["path"]
+            self._game_dir_var.set(game_dir)
+
+        if not out_dir:
+            out_dir = game_dir
+            self._out_dir_var.set(out_dir)
+
+        src_vfs = os.path.join(out_dir, arc_name)
+        src_vfx = os.path.join(out_dir, "content.vfx")
+        if not os.path.isfile(src_vfs) or not os.path.isfile(src_vfx):
+            messagebox.showerror(
+                "Missing build",
+                f"Build the mod first.\nExpected:\n  {src_vfs}\n  {src_vfx}")
+            return
+
+        # Same folder → already installed by Build Mod
+        if (os.path.realpath(out_dir) == os.path.realpath(game_dir)
+                and os.path.isfile(os.path.join(game_dir, arc_name))):
+            runtime = detect_game_runtime(game_dir)
+            messagebox.showinfo(
+                "Already in place",
+                f"Output folder is the game folder.\n\n"
+                f"Runtime: {self._runtime_label(runtime)}\n\n"
+                "If this is the native Linux build, launch with "
+                "Steam Linux Runtime 1.0 (scout).")
+            return
+
+        dst_vfs = os.path.join(game_dir, arc_name)
+        dst_vfx = os.path.join(game_dir, "content.vfx")
+        bak = dst_vfx + ".vanilla.bak"
+        try:
+            if os.path.isfile(dst_vfx) and not os.path.isfile(bak):
+                shutil.copy2(dst_vfx, bak)
+                self._log(f"  backup → {bak}", "dim")
+            shutil.copy2(src_vfs, dst_vfs)
+            shutil.copy2(src_vfx, dst_vfx)
+        except OSError as ex:
+            messagebox.showerror("Install failed", str(ex))
+            return
+
+        runtime = detect_game_runtime(game_dir)
+        msg = f"Installed {arc_name} + content.vfx → {game_dir}"
+        self._log("✓ " + msg, "ok")
+        self._log(f"  Runtime: {self._runtime_label(runtime)}", "dim")
+        if runtime == "native":
+            self._log(
+                "  Steam → Properties → Compatibility → "
+                "Steam Linux Runtime 1.0 (scout)", "dim")
+        self._status(msg)
+        messagebox.showinfo(
+            "Installed",
+            f"{msg}\n\nRuntime: {self._runtime_label(runtime)}\n"
+            "Vanilla backup: content.vfx.vanilla.bak (kept if already present)")
 
     # ── Tab: Log ──────────────────────────────────────────────────────────────
     def _build_log_tab(self):
@@ -2028,6 +2388,18 @@ class App(ctk.CTk):
         self._log("Metro Redux — Mod Tools", "hd")
         self._log("  Supports: Metro 2033 Redux · Metro Last Light Redux", "dim")
         self._log(f"  LZ4: {'available ✓' if LZ4_OK else 'NOT installed  (pip install lz4)  ✗'}")
+        games = self._steam_games
+        if games:
+            self._log(f"  Steam installs found: {len(games)}", "dim")
+            for g in games:
+                self._log(
+                    f"    · {g['name']} — {self._runtime_label(g['runtime'])}",
+                    "dim")
+        else:
+            self._log("  Steam installs: none with content.vfx yet", "dim")
+        self._log(
+            "  Native Linux: Steam Compatibility → Steam Linux Runtime 1.0 (scout)",
+            "dim")
         self._log("")
 
     def _status(self, msg: str):

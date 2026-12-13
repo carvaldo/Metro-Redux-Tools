@@ -2,24 +2,61 @@
 
 Mod tools for **Metro 2033 Redux** & **Metro Last Light Redux** (PC / PS4) — VFX/VFS0/UPK parser, .lng localization editor, texture converter, mod builder.
 
+Ferramentas de mod para **Metro 2033 Redux** e **Metro Last Light Redux** (PC / PS4) — parser VFX/VFS0/UPK, editor de localização `.lng`, conversor de texturas e construtor de mods.
+
 เครื่องมือ mod สำหรับ **Metro 2033 Redux** & **Metro Last Light Redux** (PC / PS4) — ตัวแยกไฟล์ VFX/VFS0/UPK, ตัวแก้ไขไฟล์ .lng, ตัวแปลง texture, ตัวสร้าง mod
+
+**Fork:** [carvaldo/Metro-Redux-Tools](https://github.com/carvaldo/Metro-Redux-Tools) · upstream original: [zerlkung/Metro-Redux-Tools](https://github.com/zerlkung/Metro-Redux-Tools)
 
 ---
 
-## Features / ความสามารถ
+## O que foi feito neste fork / What changed in this fork
 
-| Feature | Description |
-|---------|-------------|
-| **VFX Index** | Open `content.vfx` — view entries, level mapping, file size, GUID |
-| **UPK Archive** | Open `.upk9` — view file list (XOR-decrypted), filter, extract |
-| **VFS0 Archive** | Read VFS0 data archives, extract GUID and data size |
-| **Mod Builder** | Create VFS0 archives with VFX index for modding |
-| **.lng Localization** | Export/import `.lng` files to JSON/CSV with full Unicode support |
-| **Texture Export** | Export `.512`/`.1024`/`.2048` textures to **PNG**, **DDS (BC7/BC4/BC1)**, **Legacy DDS (RGBA)**, **TGA** — auto-detects BC7, BC4 (PS4 SDF fonts), BC1 (PC fonts) |
-| **Texture Import** | Import PNG → rebuild `.512` with BC7 + LZ4 compression |
-| **QuickBMS Integration** | Auto-detect and run QuickBMS for compressed extraction |
-| **PS4 Support** | Supports both PC and PS4 platform file structures |
-| **Modern UI** | CustomTkinter dark theme with Verdana font, tabbed interface |
+Este fork adapta e corrige a ferramenta para uso real em **Linux** com a build nativa do Steam (**Steam Linux Runtime 1.0 / scout**), além de corrigir crashes do Mod Builder.
+
+This fork hardens the tool for **native Linux Steam** installs (**Steam Linux Runtime 1.0 / scout**) and fixes Mod Builder crashes.
+
+### Correções / Fixes
+
+| Problema | Correção |
+|----------|----------|
+| Crash ao rolar o mouse (CustomTkinter + diálogos Tk) — `event.widget` como `str` | Frame scrollável seguro + handler de exceção com assinatura correta |
+| `ValueError` no Build Mod (`path_to_entry` com unpack errado) | Mapa `{rel: idx}` corrigido |
+| `content.vfx` patcheado fazia o jogo crashar em `vfs::package_registry::load_tree` | Writer passa a preservar a tabela final (`tail_raw`) depois do dir2 |
+| Crash em `LZ4_decompress_fast_withPrefix64k` ao carregar o mod | VFS0 de mod grava ficheiros em modo raw (`comp == decomp`), como a maioria dos ficheiros vanilla |
+| Rebuild sobre VFX já patcheado duplicava `content_mod.vfs0` | Reutiliza o slot do arquivo com o mesmo nome |
+
+### Linux / Steam Linux Runtime 1.0
+
+| Recurso | Descrição |
+|---------|-----------|
+| **Steam games** | Descobre instalações em `steamapps/common` (2033 / Last Light) |
+| **Detecção de runtime** | Distingue install **nativo** (SLR 1.0) de **Proton** / depot Windows |
+| **Install to game** | Copia `content_mod.vfs0` + `content.vfx` para a pasta Steam, com backup `content.vfx.vanilla.bak` |
+| **Fontes** | Fallback para DejaVu/Noto quando Verdana/Consolas não existem |
+
+**Como jogar o mod no Linux nativo**
+
+1. Steam → propriedades do jogo → **Compatibility** → **Steam Linux Runtime 1.0 (scout)** (não force Proton).
+2. Na ferramenta: **Steam games** → abrir o install → Build Mod → **Install to game**.
+3. Os ficheiros ficam em `…/steamapps/common/Metro Last Light Redux/` (ou 2033).
+
+---
+
+## Features / Recursos / ความสามารถ
+
+| Feature | Description / Descrição |
+|---------|-------------------------|
+| **VFX Index** | Open `content.vfx` — view entries, level mapping, file size, GUID / Abrir `content.vfx` — entradas, níveis, tamanho, GUID |
+| **UPK Archive** | Open `.upk9` — XOR-decrypted file list, filter, extract |
+| **VFS0 Archive** | Read VFS0 data archives, GUID and sizes |
+| **Mod Builder** | Create `content_mod.vfs0` + patched `content.vfx` / Criar arquivo de mod e índice VFX patcheado |
+| **.lng Localization** | Export/import `.lng` ↔ JSON/CSV (Unicode) |
+| **Texture Export** | `.512`/`.1024`/`.2048` → PNG, DDS (BC7/BC4/BC1), Legacy DDS, TGA |
+| **Texture Import** | PNG → `.512` com BC7 + LZ4 |
+| **PS4 Support** | PC and PS4 file structures |
+| **Steam (Linux)** | Auto-detect native installs and install mods into the game folder |
+| **Modern UI** | CustomTkinter dark theme, tabbed interface |
 
 | Feature | คำอธิบาย |
 |---------|----------|
@@ -28,34 +65,49 @@ Mod tools for **Metro 2033 Redux** & **Metro Last Light Redux** (PC / PS4) — V
 | **VFS0 Archive** | อ่าน VFS0 data archives, ดึง GUID และ data size |
 | **Mod Builder** | สร้าง VFS0 archives พร้อม VFX index สำหรับ modding |
 | **.lng Localization** | Export/Import ไฟล์ `.lng` เป็น JSON/CSV รองรับ Unicode เต็มรูปแบบ |
-| **Texture Export** | Export ไฟล์ `.512`/`.1024`/`.2048` เป็น **PNG**, **DDS (BC7/BC4/BC1)**, **Legacy DDS (RGBA)**, **TGA** — ตรวจ format อัตโนมัติ: BC7, BC4 (PS4 SDF font), BC1 (PC font) |
+| **Texture Export** | Export ไฟล์ `.512`/`.1024`/`.2048` เป็น **PNG**, **DDS (BC7/BC4/BC1)**, **Legacy DDS (RGBA)**, **TGA** |
 | **Texture Import** | Import PNG → สร้าง `.512` ใหม่ด้วย BC7 + LZ4 compression |
-| **QuickBMS Integration** | ตรวจจับและรัน QuickBMS อัตโนมัติสำหรับไฟล์ที่ถูกบีบอัด |
 | **PS4 Support** | รองรับโครงสร้างไฟล์ทั้ง PC และ PS4 |
-| **Modern UI** | CustomTkinter dark theme พร้อม Verdana font, แท็บอินเทอร์เฟซ |
+| **Modern UI** | CustomTkinter dark theme พร้อมแท็บอินเทอร์เฟซ |
 
 ---
 
-## Quick Start / เริ่มต้นใช้งาน
+## Quick Start / Início rápido / เริ่มต้นใช้งาน
 
 ```bash
 # Requires Python 3.9+ (tested with 3.11, 3.13, 3.14)
-python metro_redux_tools.py
-
-# Required dependencies
+python -m venv .venv
+source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install customtkinter lz4
 
-# Optional: texture export/import support
+# Optional: texture export/import
 pip install texture2ddecoder Pillow
+
+python metro_redux_tools.py
 ```
+
+---
+
+## Fluxo de mod / Mod workflow
+
+1. Abrir a pasta do jogo (com `content.vfx` + `content##.vfs0`) — no Linux use **Steam games**.
+2. Extrair / editar ficheiros (ex.: `content/localization/stable_us.lng`).
+3. Colocar os ficheiros modificados numa pasta mantendo a mesma estrutura de pastas do jogo.
+4. **Mod Builder** → Scan → **Build Mod** → gera `content_mod.vfs0` + `content.vfx`.
+5. **Install to game** (ou copiar manualmente para a pasta Steam).
+6. No Linux nativo: lançar com **Steam Linux Runtime 1.0 (scout)**.
+
+Para reverter: restaure `content.vfx.vanilla.bak` (se existir) ou use **Verify integrity of game files** no Steam.
 
 ---
 
 ## .lng Localization Format
 
-### Encoding Scheme / รูปแบบการเข้ารหัส
+### Encoding Scheme / Esquema de encoding / รูปแบบการเข้ารหัส
 
-The `.lng` files use a **character substitution table** with **variable-length encoding**:
+The `.lng` files use a **character substitution table** with **variable-length encoding**.
+
+Os ficheiros `.lng` usam uma **tabela de substituição de caracteres** com **encoding de comprimento variável**.
 
 ไฟล์ `.lng` ใช้**ตารางแทนที่ตัวอักษร** แบบ**เข้ารหัสความยาวแปรผัน**:
 
@@ -65,17 +117,19 @@ Char table: N × uint16 (UTF-16LE, null-terminated)
 String data: alternating null-terminated (ASCII key, encoded value)
 ```
 
-### Byte Encoding / การเข้ารหัสไบต์
+### Byte Encoding / Encoding por byte / การเข้ารหัสไบต์
 
-| Byte Range | Encoding | Description |
-|------------|----------|-------------|
-| `0x01` | — | Newline character / ขึ้นบรรทัดใหม่ |
+| Byte Range | Encoding | Description / Descrição |
+|------------|----------|-------------------------|
+| `0x01` | — | Newline / Nova linha / ขึ้นบรรทัดใหม่ |
 | `0x02` – `0xDF` | 1 byte | `char_table[byte - 2]` |
 | `0xE0` – `0xFF` | 2 bytes | `char_table[(0xDF + second_byte) - 2]` |
 
-### Language Impact / ผลกระทบต่อภาษา
+### Language Impact / Impacto por idioma / ผลกระทบต่อภาษา
 
-The character table has **294 entries** arranged by frequency:
+The character table has **294 entries** arranged by frequency.
+
+A tabela de caracteres tem **294 entradas** ordenadas por frequência.
 
 ตารางตัวอักษรมี **294 ตำแหน่ง** เรียงตามความถี่:
 
@@ -85,52 +139,53 @@ The character table has **294 entries** arranged by frequency:
 | 222 – 270 | **Thai** (all Thai characters) | 2 bytes |
 | 271 – 293 | **Japanese** (katakana, kanji) | 2 bytes |
 
-**Key insight**: English text uses 1 byte per character. Thai and Japanese text uses 2 bytes per character (for byte values >= 0xE0). This means:
+**Key insight / Nota importante**: English uses 1 byte per character; Thai and Japanese use 2 bytes when the first byte is `>= 0xE0`. Strings mistas usam os dois modos no mesmo valor.
 
-**ข้อมูลสำคัญ**: ภาษาอังกฤษใช้ 1 ไบต์ต่อตัวอักษร ภาษาไทยและญี่ปุ่นใช้ 2 ไบต์ต่อตัวอักษร (สำหรับค่าไบต์ >= 0xE0) ซึ่งหมายความว่า:
-
-- English-only strings decode correctly with simple 1-byte lookup / สตริงภาษาอังกฤษถอดรหัสด้วย 1 ไบต์ได้ถูกต้อง
-- Thai/Japanese strings **require** the 2-byte decoding logic / สตริงภาษาไทย/ญี่ปุ่น **ต้องใช้** logic ถอดรหัส 2 ไบต์
-- Mixed-language strings (e.g., Thai + English) use both encodings in the same value / สตริงผสมภาษาใช้ทั้ง 2 รูปแบบในค่าเดียวกัน
+- English-only strings decode with a simple 1-byte lookup / Strings só em inglês decodificam com lookup de 1 byte
+- Thai/Japanese **require** 2-byte decoding / Thai/japonês **exigem** a lógica de 2 bytes
+- Mixed strings use both encodings / Strings mistas usam os dois encodings
 
 ---
 
-## Texture Format Detection / การตรวจจับรูปแบบ Texture
+## Texture Format Detection / Detecção de texturas / การตรวจจับรูปแบบ Texture
 
-Metro Redux ใช้ texture format ที่แตกต่างกันตาม platform และประเภทไฟล์:
+Metro Redux uses different texture formats per platform and file type.
 
-| Format | Platform | ไฟล์ | การถอดรหัส |
-|--------|----------|------|------------|
-| **BC7** (DXGI 98) | PC | texture ทั่วไป | decode_bc7, RGBA |
-| **BC4 SDF** (DXGI 80) | PS4 | font atlas (`.512` มี 10 mips, `.1024` มี 1 mip) | decode_bc4, Blue channel + SDF remap |
-| **BC1** (DXGI 71) | PC | font atlas (`.512`/`.1024` ขนาด 1024×1024) | decode_bc1, R channel |
+O Metro Redux usa formatos de textura diferentes conforme a plataforma e o tipo de ficheiro.
 
-### Font Atlas Encoding / การเข้ารหัส Font Atlas
+| Format | Platform | Files / Ficheiros | Decode |
+|--------|----------|-------------------|--------|
+| **BC7** (DXGI 98) | PC | textures gerais | decode_bc7, RGBA |
+| **BC4 SDF** (DXGI 80) | PS4 | font atlas (`.512` 10 mips, `.1024` 1 mip) | decode_bc4, Blue + SDF remap |
+| **BC1** (DXGI 71) | PC | font atlas (`.512`/`.1024` 1024×1024) | decode_bc1, R channel |
+
+### Font Atlas Encoding / Codificação de fontes / การเข้ารหัส Font Atlas
 
 **PC (BC1 / DXT1)**:
-- ขนาดไฟล์ `.512` = 524,288 bytes = 1024×1024 single mip (เก็บ mip ใหญ่ใน `.512`)
-- color0 = black (`0x0000` RGB565), color1 = white (`0xFFFF`) — hard-edge glyph mask
-- ตัวอักษรเป็นขาว-ดำ ไม่มี anti-aliasing gradient
+- `.512` = 524,288 bytes = 1024×1024 single mip
+- color0 = black (`0x0000`), color1 = white (`0xFFFF`) — máscara hard-edge
+- Sem anti-aliasing gradient
 
 **PS4 (BC4 SDF)**:
-- `.512` = 174,776 bytes = 512×512 + full mip chain (10 levels)
+- `.512` = 174,776 bytes = 512×512 + mip chain (10 levels)
 - `.1024` = 524,288 bytes = 1024×1024 single mip
-- ใช้ Signed Distance Field: ค่า 128 = ขอบตัวอักษร, >128 = ด้านใน, <128 = ด้านนอก
-- export PNG จะ remap [80..176] → [0..255] เพื่อให้ขอบคมชัด
+- Signed Distance Field: 128 = edge, >128 = inside, <128 = outside
+- Export PNG remapeia `[80..176] → [0..255]`
 
-### Auto-detection / ตรวจจับอัตโนมัติ
+### Auto-detection / Detecção automática / ตรวจจับอัตโนมัติ
 
-เครื่องมือตรวจ format โดย:
-1. ลอง LZ4 decompress → BC7 (texture ทั่วไป)
-2. ตรวจ file size กับ BC7 mip chain
-3. ตรวจ file size กับ BC4/BC1 mip chain → ใช้ `_sniff_bc1_or_bc4()` อ่าน endpoint bytes เพื่อแยก BC4 SDF (ep0 > 128) จาก BC1 (ep0 = 0)
-4. ตรวจ BC4/BC1 single mip ที่ 2× dimension (PC `.512` → 1024×1024)
+1. Tentar LZ4 decompress → BC7
+2. Comparar tamanho com mip chain BC7
+3. Comparar com BC4/BC1 → `_sniff_bc1_or_bc4()`
+4. BC4/BC1 single mip a 2× dimension (PC `.512` → 1024×1024)
 
 ---
 
-## File Formats / รูปแบบไฟล์
+## File Formats / Formatos de ficheiro / รูปแบบไฟล์
 
 ### `content.vfx` — Master Index
+
+Índice mestre dos arquivos VFS0 e da árvore de ficheiros do jogo.
 
 ```
 Header: 32 bytes
@@ -147,17 +202,17 @@ Entry (repeating):
   cstring  level[N]     (e.g. "2033\l00_intro")
 ```
 
+Após o dir2 existe ainda uma **tabela final opaca** (`tail_raw`, ~4 bytes × num_dir2 + padding). O binário nativo Linux exige esses bytes; omiti-los causa crash em `load_tree`.
+
 ### `contentNN.vfs0` — Data Archive
 
 ```
-Header: 8 bytes
-  [0x00] uint32  = 0 (padding)
-  [0x04] uint32  data_size
+Body: packed file payloads (raw or LZ4 linked blocks)
 
-Body: data_size bytes
-
-Footer: 16 bytes (GUID — matches .vfx)
+Footer: uint32 + uint32(0x10) + GUID (16) — GUID matches content.vfx
 ```
+
+Neste fork, ficheiros empacotados pelo Mod Builder usam armazenamento **raw** (`comp == decomp`) no nível do ficheiro.
 
 ### `.upk9` — UPK Archive
 
@@ -183,17 +238,17 @@ Section 2 — File list:
 
 ---
 
-## File Structure / โครงสร้างไฟล์
+## File Structure / Estrutura / โครงสร้างไฟล์
 
 ```
 Metro Redux Tools/
-  metro_redux_tools.py  ← main tool (single file)
-  README.md             ← this file
+  metro_redux_tools.py  ← ferramenta principal (ficheiro único)
+  README.md             ← este ficheiro
 ```
 
 ---
 
-## Credits / เครดิต
+## Credits / Créditos / เครดิต
 
 ### Tools & Libraries
 
@@ -220,7 +275,7 @@ Metro Redux Tools/
 | Project | What we used |
 |---------|-------------|
 | [MetroEX](https://github.com/ShokerStlk/MetroEX) | VFX file format, LZ4 DecompressBlob/DecompressStream, texture export (DDS DX10/DX9, TGA, PNG), BC7 handling |
-| [MetroTC](https://github.com/iOrange/MetroTC) | Font texture format research — confirmed PC fonts use BC1 (DXT1) 174,776-byte = BC1 identification |
+| [MetroTC](https://github.com/iOrange/MetroTC) | Font texture format research — confirmed PC fonts use BC1 (DXT1) |
 | [CustomTkinter](https://github.com/TomSchimansky/CustomTkinter) | Modern Python GUI framework with dark mode, rounded widgets, tabbed interface |
 | [OpenXRay](https://github.com/OpenXRay/xray-16) | General X-Ray engine file format understanding |
 
@@ -228,10 +283,12 @@ Metro Redux Tools/
 
 The `.lng` file format was reverse-engineered from the binary data. The variable-length encoding scheme (1-byte for indices < 222, 2-byte for indices >= 222) was discovered through systematic analysis of the character substitution table.
 
+O formato `.lng` foi obtido por engenharia reversa dos dados binários. O encoding de comprimento variável (1 byte para índices < 222, 2 bytes para índices >= 222) veio da análise da tabela de substituição.
+
 รูปแบบไฟล์ `.lng` ถูกถอดรหัสจากข้อมูลไบนารี รูปแบบการเข้ารหัสความยาวแปรผัน (1 ไบต์สำหรับ index < 222, 2 ไบต์สำหรับ index >= 222) ถูกค้นพบผ่านการวิเคราะห์ตารางแทนที่ตัวอักษรอย่างเป็นระบบ
 
 ---
 
-## License / สัญญาอนุญาต
+## License / Licença / สัญญาอนุญาต
 
 MIT License
