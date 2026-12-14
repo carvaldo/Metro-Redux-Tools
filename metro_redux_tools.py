@@ -16,7 +16,7 @@ Mod workflow:
      Steam Linux Runtime 1.0 (scout) — not Proton
 """
 
-import os, struct, math, threading, shutil, queue, time, json, csv, io, traceback, re
+import os, struct, math, threading, shutil, queue, time, json, csv, io, traceback, re, hashlib
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, font as tkfont
 import customtkinter as ctk
@@ -464,6 +464,140 @@ def write_vfx(vfx: dict, new_archive: dict | None,
 
 
 # ── Lng parser (stable_us.lng localization) ────────────────────────────────────
+#
+# IMPORTANT: encoded byte indices map to glyph slots in the game's font atlas.
+# The character table order MUST match the vanilla stable_us.lng from the same
+# Steam install. Rebuilding with another game's / region's table (e.g. Metro 2033
+# vs Last Light, or a frequency-reordered table) produces swapped glyphs on
+# screen (NORMAL→NOMRAL, Recomendado→Megomendado) even when the JSON is correct.
+
+# Fallback when a translation char is absent from the vanilla glyph table.
+_LNG_CHAR_FALLBACKS = {
+    "š": "s", "Š": "S", "ř": "r", "Ř": "R",
+    "ž": "z", "Ž": "Z", "č": "c", "Č": "C",
+    "ě": "e", "Ě": "E", "ň": "n", "Ň": "N",
+    "ť": "t", "Ť": "T", "ď": "d", "Ď": "D",
+    "ů": "u", "Ů": "U", "ľ": "l", "Ľ": "L",
+}
+
+
+def read_lng_charset(data: bytes) -> list[str]:
+    """
+    Read the .lng character/glyph table.
+
+    Header dword at 0x10 is the table byte length including the UTF-16 null
+    terminator (e.g. 418 → 208 glyphs). Falls back to null-terminated scan.
+    """
+    if len(data) < 0x1A:
+        raise ValueError("File too small for .lng header")
+    table_bytes = struct.unpack_from("<I", data, 0x10)[0]
+    if table_bytes >= 2 and table_bytes % 2 == 0 and 0x18 + table_bytes <= len(data):
+        n_chars = table_bytes // 2 - 1
+        return [chr(struct.unpack_from("<H", data, 0x18 + 2 * i)[0])
+                for i in range(n_chars)]
+    # Fallback: scan until UTF-16 null
+    chars: list[str] = []
+    pos = 0x18
+    while pos < len(data) - 1:
+        v = struct.unpack_from("<H", data, pos)[0]
+        if v == 0:
+            break
+        chars.append(chr(v))
+        pos += 2
+    return chars
+
+
+def lng_charset_fingerprint(data: bytes) -> str:
+    """Short fingerprint of glyph-table order (must match the install's font)."""
+    table = "".join(read_lng_charset(data))
+    return hashlib.sha1(table.encode("utf-16le")).hexdigest()[:12]
+
+
+def _lng_table_end(data: bytes) -> int:
+    """Byte offset just past the character table's null terminator."""
+    table_bytes = struct.unpack_from("<I", data, 0x10)[0]
+    if table_bytes >= 2 and table_bytes % 2 == 0 and 0x18 + table_bytes <= len(data):
+        return 0x18 + table_bytes
+    pos = 0x18
+    while pos < len(data) - 1:
+        if struct.unpack_from("<H", data, pos)[0] == 0:
+            return pos + 2
+        pos += 2
+    raise ValueError("Character table terminator not found")
+
+
+def _lng_string_start(data: bytes, table_end: int | None = None) -> int:
+    """Find the first ASCII key after the character table / padding."""
+    pos = _lng_table_end(data) if table_end is None else table_end
+    while pos < len(data) - 1:
+        end = data.find(b"\x00", pos)
+        if end == -1:
+            break
+        chunk = data[pos:end]
+        if len(chunk) >= 2 and all(32 <= b < 127 for b in chunk):
+            return pos
+        pos = end + 1
+    raise ValueError("String section not found in .lng")
+
+
+def _lng_decode_value(raw: bytes, char_table: list[str]) -> str:
+    """Decode one encoded .lng value with the given glyph table."""
+    out: list[str] = []
+    i = 0
+    while i < len(raw):
+        b = raw[i]
+        if b == 0x01:
+            out.append("\n")
+            i += 1
+        elif b >= 0xE0 and i + 1 < len(raw):
+            table_byte = 0xDF + raw[i + 1]
+            idx = table_byte - 2
+            if 0 <= idx < len(char_table):
+                out.append(char_table[idx])
+            else:
+                out.append(f"[{table_byte}]")
+            i += 2
+        else:
+            idx = b - 2
+            if 0 <= idx < len(char_table):
+                out.append(char_table[idx])
+            else:
+                out.append(f"[{b}]")
+            i += 1
+    return "".join(out)
+
+
+def _lng_encode_value(text: str, char_to_idx: dict[str, int],
+                      missing: dict[str, int] | None = None) -> bytes:
+    """
+    Encode a Unicode string to .lng bytes.
+
+    byte_val = idx + 2
+      < 0xE0  → single byte
+      >= 0xE0 → 0xE0, (byte_val - 0xDF)
+    """
+    out = bytearray()
+    for ch in text:
+        if ch == "\n":
+            out.append(0x01)
+            continue
+        idx = char_to_idx.get(ch)
+        if idx is None:
+            fb = _LNG_CHAR_FALLBACKS.get(ch)
+            if fb is not None:
+                idx = char_to_idx.get(fb)
+            if idx is None:
+                if missing is not None:
+                    missing[ch] = missing.get(ch, 0) + 1
+                idx = 0  # space (usually glyph 0)
+        byte_val = idx + 2
+        if byte_val < 0xE0:
+            out.append(byte_val)
+        else:
+            out.append(0xE0)
+            out.append(byte_val - 0xDF)
+    return bytes(out)
+
 
 def parse_lng(data: bytes) -> list[tuple[str, str]]:
     """
@@ -479,83 +613,26 @@ def parse_lng(data: bytes) -> list[tuple[str, str]]:
 
     Returns list of (key, value) tuples.
     """
-    # ── Header ──
     if len(data) < 24:
         raise ValueError("File too small for .lng header")
-    # header: 6 × uint32 (we only need to validate magic-ish values)
-    hdr = struct.unpack_from("<6I", data, 0)
-    # [0]=version, [1]=4, [2]=0, [3]=1, [4]=num_entries?, [5]=0xf8ff
 
-    # ── Character table (UTF-16LE, null-terminated) ──
-    char_table: list[str] = []
-    pos = 0x18
-    while pos < len(data) - 1:
-        v = struct.unpack_from("<H", data, pos)[0]
-        if v == 0:
-            break
-        char_table.append(chr(v))
-        pos += 2
-    table_end = pos + 2  # skip the terminating null
+    char_table = read_lng_charset(data)
+    pos = _lng_string_start(data)
 
-    # ── Skip padding / small data to reach string section ──
-    # The string data starts at the first null-terminated ASCII string (len ≥ 2)
-    pos = table_end
-    while pos < len(data) - 1:
-        end = data.find(b"\x00", pos)
-        if end == -1:
-            break
-        chunk = data[pos:end]
-        if len(chunk) >= 2 and all(32 <= b < 127 for b in chunk):
-            break  # found first ASCII key
-        pos = end + 1
-
-    # ── Decode encoded value ──
-    # Encoding scheme:
-    #   byte 0x01          → newline
-    #   byte 0x02..0xDF    → single byte → char_table[byte - 2]
-    #   byte 0xE0..0xFF    → two-byte sequence → char_table[(0xDF + next_byte) - 2]
-    def _decode(raw: bytes) -> str:
-        out: list[str] = []
-        i = 0
-        while i < len(raw):
-            b = raw[i]
-            if b == 0x01:
-                out.append("\n")
-                i += 1
-            elif b >= 0xE0 and i + 1 < len(raw):
-                table_byte = 0xDF + raw[i + 1]
-                idx = table_byte - 2
-                if 0 <= idx < len(char_table):
-                    out.append(char_table[idx])
-                else:
-                    out.append(f"[{table_byte}]")
-                i += 2
-            else:
-                idx = b - 2
-                if 0 <= idx < len(char_table):
-                    out.append(char_table[idx])
-                else:
-                    out.append(f"[{b}]")
-                i += 1
-        return "".join(out)
-
-    # ── Read alternating (key, value) pairs ──
     pairs: list[tuple[str, str]] = []
     while pos < len(data):
-        # key
         end = data.find(b"\x00", pos)
         if end == -1:
             break
         key = data[pos:end].decode("ascii", errors="replace")
         pos = end + 1
-        # value
         end = data.find(b"\x00", pos)
         if end == -1:
             break
         val_raw = data[pos:end]
         pos = end + 1
         if key:
-            pairs.append((key, _decode(val_raw)))
+            pairs.append((key, _lng_decode_value(val_raw, char_table)))
 
     return pairs
 
@@ -599,47 +676,30 @@ def import_lng_from_csv(path: str) -> dict[str, str]:
     return result
 
 
-def build_lng(original_data: bytes, updates: dict[str, str]) -> bytes:
+def build_lng(original_data: bytes, updates: dict[str, str],
+              *, missing_out: dict[str, int] | None = None) -> bytes:
     """
     Rebuild a .lng file with modified key-value pairs.
 
-    original_data : raw bytes of the original .lng file
+    original_data : raw bytes of the **vanilla** .lng from the target install
+                    (header + glyph table are copied verbatim — do not pass a
+                    .lng whose charset order differs from the game's font)
     updates       : {key: new_value} — keys not in updates keep their original value
+    missing_out   : optional dict filled with {char: count} for glyphs that had
+                    to be substituted / dropped
 
-    The header and character table are preserved from the original.
+    The header, character table and inter-section padding are preserved byte-
+    for-byte from original_data so glyph indices stay aligned with the font.
     """
-    # ── Parse header + char table from original ──
     if len(original_data) < 24:
         raise ValueError("File too small for .lng header")
-    header = original_data[:24]
 
-    # Read char table
-    char_table: list[str] = []
-    pos = 0x18
-    while pos < len(original_data) - 1:
-        v = struct.unpack_from("<H", original_data, pos)[0]
-        if v == 0:
-            break
-        char_table.append(chr(v))
-        pos += 2
-    table_end = pos + 2  # include null terminator
+    char_table = read_lng_charset(original_data)
+    table_end = _lng_table_end(original_data)
+    str_start = _lng_string_start(original_data, table_end)
+    # Keep header + charset + padding exactly as in the reference install.
+    prefix = original_data[:str_start]
 
-    # Preserve everything between char table end and string data start
-    # Find first ASCII key
-    str_start = table_end
-    pos = table_end
-    while pos < len(original_data) - 1:
-        end = original_data.find(b"\x00", pos)
-        if end == -1:
-            break
-        chunk = original_data[pos:end]
-        if len(chunk) >= 2 and all(32 <= b < 127 for b in chunk):
-            str_start = pos
-            break
-        pos = end + 1
-    padding = original_data[table_end:str_start]
-
-    # ── Read original pairs ──
     original_pairs: list[tuple[str, str]] = []
     pos = str_start
     while pos < len(original_data):
@@ -654,77 +714,75 @@ def build_lng(original_data: bytes, updates: dict[str, str]) -> bytes:
         val_raw = original_data[pos:end]
         pos = end + 1
         if key:
-            # Decode value (same 2-byte scheme as parse_lng)
-            decoded = []
-            vi = 0
-            while vi < len(val_raw):
-                b = val_raw[vi]
-                if b == 0x01:
-                    decoded.append("\n")
-                    vi += 1
-                elif b >= 0xE0 and vi + 1 < len(val_raw):
-                    table_byte = 0xDF + val_raw[vi + 1]
-                    idx = table_byte - 2
-                    if 0 <= idx < len(char_table):
-                        decoded.append(char_table[idx])
-                    else:
-                        decoded.append(f"[{table_byte}]")
-                    vi += 2
-                else:
-                    idx = b - 2
-                    if 0 <= idx < len(char_table):
-                        decoded.append(char_table[idx])
-                    else:
-                        decoded.append(f"[{b}]")
-                    vi += 1
-            original_pairs.append((key, "".join(decoded)))
+            original_pairs.append((key, _lng_decode_value(val_raw, char_table)))
 
-    # ── Apply updates ──
-    merged: list[tuple[str, str]] = []
-    for key, val in original_pairs:
-        merged.append((key, updates.get(key, val)))
+    merged = [(key, updates.get(key, val)) for key, val in original_pairs]
 
-    # ── Build reverse lookup: char → table index (0-based) ──
     char_to_idx: dict[str, int] = {}
     for i, ch in enumerate(char_table):
         if ch not in char_to_idx:
             char_to_idx[ch] = i
 
-    # ── Encode value ──
-    # byte_val = idx + 2
-    # if byte_val < 0xE0 → single byte
-    # if byte_val >= 0xE0 → two bytes: 0xE0, (byte_val - 0xDF)
-    def _encode(text: str) -> bytes:
-        out = bytearray()
-        for ch in text:
-            if ch == "\n":
-                out.append(0x01)
-            elif ch in char_to_idx:
-                byte_val = char_to_idx[ch] + 2
-                if byte_val < 0xE0:
-                    out.append(byte_val)
-                else:
-                    out.append(0xE0)
-                    out.append(byte_val - 0xDF)
-            else:
-                out.append(0x02)  # fallback to space
-        return bytes(out)
+    missing: dict[str, int] = {} if missing_out is None else missing_out
 
-    # ── Rebuild binary ──
-    buf = bytearray()
-    buf += header
-    # Char table (UTF-16LE)
-    for ch in char_table:
-        buf += struct.pack("<H", ord(ch))
-    buf += b"\x00\x00"  # null terminator
-    # Padding between table and string data
-    buf += padding
-    # String pairs
+    buf = bytearray(prefix)
     for key, val in merged:
         buf += key.encode("ascii", errors="replace") + b"\x00"
-        buf += _encode(val) + b"\x00"
+        buf += _lng_encode_value(val, char_to_idx, missing) + b"\x00"
 
     return bytes(buf)
+
+
+def reencode_lng_to_charset(source_data: bytes, charset_reference: bytes,
+                            *, missing_out: dict[str, int] | None = None) -> bytes:
+    """
+    Decode strings from source_data and rebuild them using charset_reference's
+    glyph table (typically the vanilla stable_us.lng from the Steam install).
+
+    Use this when a translated .lng was compiled against an incompatible table.
+    """
+    updates = dict(parse_lng(source_data))
+    return build_lng(charset_reference, updates, missing_out=missing_out)
+
+
+def extract_lng_from_vfx(vfx: dict, rel_path: str = "content/localization/stable_us.lng") -> bytes:
+    """Extract a .lng file from a parsed VFX + sibling archives."""
+    pmap = build_path_map(vfx["dir1"])
+    key = rel_path.replace("\\", "/").lower()
+    idx = pmap.get(key)
+    if idx is None:
+        # Fuzzy: any stable_us.lng
+        for path, i in pmap.items():
+            if path.endswith("stable_us.lng"):
+                idx = i
+                break
+    if idx is None:
+        raise FileNotFoundError(f"{rel_path} not found in VFX")
+    e = vfx["dir1"][idx]
+    arc = vfx["archives"][e["arc_id"]]["fname"]
+    arc_path = os.path.join(vfx["dir"], arc)
+    if not os.path.isfile(arc_path):
+        raise FileNotFoundError(f"Archive not found: {arc_path}")
+    return extract_file(arc_path, e["offset"], e["comp"], e["decomp"])
+
+
+def load_vanilla_lng_charset_source(game_dir: str, vfx: dict | None = None) -> bytes:
+    """
+    Load the vanilla stable_us.lng that matches the install's font atlas.
+
+    Prefers content.vfx.vanilla.bak (created on first mod install) so a already-
+    patched content.vfx pointing at content_mod.vfs0 still yields the original
+    glyph table.
+    """
+    bak = os.path.join(game_dir, "content.vfx.vanilla.bak")
+    if os.path.isfile(bak):
+        return extract_lng_from_vfx(parse_vfx(bak))
+    if vfx is not None:
+        return extract_lng_from_vfx(vfx)
+    cur = os.path.join(game_dir, "content.vfx")
+    if os.path.isfile(cur):
+        return extract_lng_from_vfx(parse_vfx(cur))
+    raise FileNotFoundError(f"No content.vfx in {game_dir}")
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -1657,7 +1715,7 @@ class App(ctk.CTk):
 
         # ── Localization Import ──
         card = _card(inner, "LOCALIZATION IMPORT")
-        row = _row(card, "Import JSON / CSV, rebuild .lng")
+        row = _row(card, "Import JSON/CSV (vanilla charset)")
         ctk.CTkButton(row, text="CSV", width=60,
                       command=lambda: self._import_lng("csv")).pack(side="right")
         ctk.CTkButton(row, text="JSON", width=60,
@@ -1807,7 +1865,7 @@ class App(ctk.CTk):
         threading.Thread(target=worker, daemon=True).start()
 
     def _import_lng(self, fmt: str):
-        """Import JSON/CSV and rebuild a .lng file."""
+        """Import JSON/CSV and rebuild a .lng file using the install's glyph table."""
         # 1. Select the JSON/CSV source
         ftypes = [("JSON", "*.json")] if fmt == "json" else [("CSV", "*.csv")]
         src_path = filedialog.askopenfilename(
@@ -1816,18 +1874,33 @@ class App(ctk.CTk):
         if not src_path:
             return
 
-        # 2. Select the original .lng file (provides header + char table)
-        lng_path = filedialog.askopenfilename(
-            title="Select original .lng file (header + charset reference)",
-            filetypes=[("Lng files", "*.lng"), ("All files", "*.*")])
-        if not lng_path:
-            return
+        # 2. Charset reference: prefer vanilla stable_us from the loaded game so
+        #    glyph indices match the Steam install's font atlas.
+        lng_path = None
+        original_from_game = False
+        if self._vfx and LZ4_OK:
+            use_game = messagebox.askyesno(
+                "Charset reference",
+                "Usar a tabela de caracteres do stable_us.lng vanilla "
+                "desta instalação Steam?\n\n"
+                "Sim = extrair do jogo (recomendado — evita glifos trocados)\n"
+                "Não = escolher um .lng manualmente")
+            if use_game:
+                original_from_game = True
+        if not original_from_game:
+            lng_path = filedialog.askopenfilename(
+                title="Select VANILLA .lng from this game install (charset reference)",
+                filetypes=[("Lng files", "*.lng"), ("All files", "*.*")])
+            if not lng_path:
+                return
 
         # 3. Select output path
+        initial = ("stable_us.lng" if original_from_game
+                   else os.path.splitext(os.path.basename(lng_path))[0] + "_mod.lng")
         out_path = filedialog.asksaveasfilename(
             title="Save rebuilt .lng as",
             defaultextension=".lng",
-            initialfile=os.path.splitext(os.path.basename(lng_path))[0] + "_mod",
+            initialfile=initial,
             filetypes=[("Lng files", "*.lng"), ("All files", "*.*")])
         if not out_path:
             return
@@ -1837,22 +1910,45 @@ class App(ctk.CTk):
 
         def worker():
             try:
-                # Read original .lng
-                original = open(lng_path, "rb").read()
+                if original_from_game:
+                    game_dir = self._vfx["dir"]
+                    original = load_vanilla_lng_charset_source(game_dir, self._vfx)
+                    self._log(f"  charset: vanilla stable_us.lng from {game_dir}", "dim")
+                else:
+                    original = open(lng_path, "rb").read()
+                    self._log(f"  charset file: {lng_path}", "dim")
+
+                fp = lng_charset_fingerprint(original)
+                n_glyphs = len(read_lng_charset(original))
+                self._log(f"  glyph table: {n_glyphs} chars  fp={fp}", "dim")
                 self._log(f"  original .lng: {_fmt(len(original))}", "dim")
 
-                # Read JSON/CSV updates
                 if fmt == "json":
                     updates = import_lng_from_json(src_path)
                 else:
                     updates = import_lng_from_csv(src_path)
                 self._log(f"  loaded {len(updates):,} entries from {fmt.upper()}", "dim")
 
-                # Rebuild
-                new_data = build_lng(original, updates)
+                missing: dict[str, int] = {}
+                new_data = build_lng(original, updates, missing_out=missing)
                 open(out_path, "wb").write(new_data)
 
-                msg = f"Rebuilt .lng: {len(updates):,} entries → {out_path}  ({_fmt(len(new_data))})"
+                if missing:
+                    sample = ", ".join(
+                        f"{ch!r}×{n}" for ch, n in sorted(
+                            missing.items(), key=lambda kv: -kv[1])[:12])
+                    self._log(
+                        f"  ⚠ {sum(missing.values())} chars not in glyph table "
+                        f"(substituted): {sample}", "err")
+
+                out_fp = lng_charset_fingerprint(new_data)
+                if out_fp != fp:
+                    raise RuntimeError(
+                        f"Charset fingerprint changed after rebuild "
+                        f"({fp} → {out_fp}) — aborting")
+
+                msg = (f"Rebuilt .lng: {len(updates):,} entries → {out_path}  "
+                       f"({_fmt(len(new_data))}, charset {out_fp})")
                 self._log("✓ " + msg, "ok")
                 self.after(0, lambda: self._status(msg))
                 self.after(0, lambda: messagebox.showinfo("Done", msg))
@@ -2215,10 +2311,51 @@ class App(ctk.CTk):
                 new_arc_id = (replace_arc_id if replace_arc_id is not None
                               else self._vfx["num_archives"])
 
+                # Glyph table must match this install's font. Prefer vanilla.bak
+                # so we don't read a previously mis-encoded content_mod.lng.
+                vanilla_lng = None
+                try:
+                    vanilla_lng = load_vanilla_lng_charset_source(
+                        self._vfx["dir"], self._vfx)
+                    self._log(
+                        f"  vanilla charset fp="
+                        f"{lng_charset_fingerprint(vanilla_lng)} "
+                        f"({len(read_lng_charset(vanilla_lng))} glyphs)",
+                        "dim")
+                except Exception as ex:
+                    self._log(f"  ⚠ could not load vanilla .lng charset: {ex}", "err")
+
                 # Build list of (game_path, file_bytes)
                 files_to_pack = []
                 for rel, loc, idx in matched:
                     data = open(loc, "rb").read()
+                    if (vanilla_lng is not None
+                            and rel.replace("\\", "/").lower().endswith(".lng")):
+                        try:
+                            mod_fp = lng_charset_fingerprint(data)
+                            van_fp = lng_charset_fingerprint(vanilla_lng)
+                            if mod_fp != van_fp:
+                                missing: dict[str, int] = {}
+                                data = reencode_lng_to_charset(
+                                    data, vanilla_lng, missing_out=missing)
+                                self._log(
+                                    f"  ↻ reencoded {rel} to vanilla charset "
+                                    f"({mod_fp} → {van_fp})", "ok")
+                                if missing:
+                                    sample = ", ".join(
+                                        f"{ch!r}×{n}" for ch, n in sorted(
+                                            missing.items(),
+                                            key=lambda kv: -kv[1])[:8])
+                                    self._log(
+                                        f"    ⚠ missing glyphs substituted: "
+                                        f"{sample}", "err")
+                            else:
+                                self._log(
+                                    f"  charset OK {rel} (fp={mod_fp})", "dim")
+                        except Exception as ex:
+                            self._log(
+                                f"  ⚠ charset check failed for {rel}: {ex}",
+                                "err")
                     files_to_pack.append((rel, data))
                     self._log(f"  packing {rel}  ({_fmt(len(data))})", "dim")
 

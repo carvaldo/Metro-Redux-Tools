@@ -214,9 +214,13 @@ To revert: restore `content.vfx.vanilla.bak` (if present) or use Steam **Verify 
 
 Os ficheiros `.lng` usam uma **tabela de substituição de caracteres** com **encoding de comprimento variável**.
 
+**Crítico:** a ordem dos glifos tem de ser a do `stable_us.lng` **vanilla da mesma instalação Steam**. Os índices no texto apontam para slots da fonte do jogo — uma tabela de outro jogo/região (ex. 2033 vs Last Light) gera texto trocado na tela (`NORMAL`→`NOMRAL`, `Recomendado`→`Megomendado`) mesmo com JSON correto. O Import e o Build Mod usam/reencodam automaticamente a tabela vanilla.
+
 #### English
 
 The `.lng` files use a **character substitution table** with **variable-length encoding**.
+
+**Critical:** glyph order must match the **vanilla** `stable_us.lng` from the **same Steam install**. Encoded indices map to font-atlas slots — using another game/region's table scrambles on-screen text even when the JSON is correct. Import and Build Mod use/re-encode against the vanilla table automatically.
 
 #### ไทย
 
@@ -246,17 +250,17 @@ String data: alternating null-terminated (ASCII key, encoded value)
 
 #### Português
 
-A tabela de caracteres tem **294 entradas** ordenadas por frequência.
+A tabela de caracteres do Last Light Redux (PC) tem tipicamente **~208 glifos** (o comprimento exacto vem do dword em `0x10`). A ordem é fixa por instalação/fonte — não reordenar por frequência ao recompilar.
 
-Inglês usa 1 byte por carácter; thai e japonês usam 2 bytes quando o primeiro byte é `>= 0xE0`. Strings mistas usam os dois modos no mesmo valor.
+Inglês e português usam 1 byte por carácter na faixa baixa; thai e japonês usam 2 bytes quando o primeiro byte é `>= 0xE0`. Strings mistas usam os dois modos no mesmo valor.
 
-- Strings só em inglês decodificam com lookup de 1 byte
+- Strings só em inglês/português decodificam com lookup de 1 byte
 - Thai/japonês **exigem** a lógica de 2 bytes
 - Strings mistas usam os dois encodings
 
 #### English
 
-The character table has **294 entries** arranged by frequency.
+The Last Light Redux (PC) character table typically has **~208 glyphs** (exact length is the dword at `0x10`). Order is fixed per install/font — do not reorder by frequency when recompiling.
 
 English uses 1 byte per character; Thai and Japanese use 2 bytes when the first byte is `>= 0xE0`. Mixed strings use both modes in the same value.
 
