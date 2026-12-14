@@ -131,7 +131,9 @@ Parts of this fork were developed **with AI assistance** (Cursor / Composer), th
 ```bash
 # Requer Python 3.9+ (testado com 3.11, 3.13, 3.14)
 python -m venv .venv
-source .venv/bin/activate   # Windows: .venv\Scripts\activate
+source .venv/bin/activate          # bash/zsh
+# source .venv/bin/activate.fish   # fish
+# .venv\Scripts\activate           # Windows
 pip install customtkinter lz4
 
 # Opcional: exportação/importação de texturas
@@ -145,7 +147,9 @@ python metro_redux_tools.py
 ```bash
 # Requires Python 3.9+ (tested with 3.11, 3.13, 3.14)
 python -m venv .venv
-source .venv/bin/activate   # Windows: .venv\Scripts\activate
+source .venv/bin/activate          # bash/zsh
+# source .venv/bin/activate.fish   # fish
+# .venv\Scripts\activate           # Windows
 pip install customtkinter lz4
 
 # Optional: texture export/import
@@ -159,7 +163,9 @@ python metro_redux_tools.py
 ```bash
 # ต้องการ Python 3.9+ (ทดสอบกับ 3.11, 3.13, 3.14)
 python -m venv .venv
-source .venv/bin/activate   # Windows: .venv\Scripts\activate
+source .venv/bin/activate          # bash/zsh
+# source .venv/bin/activate.fish   # fish
+# .venv\Scripts\activate           # Windows
 pip install customtkinter lz4
 
 # ตัวเลือก: รองรับ texture export/import
