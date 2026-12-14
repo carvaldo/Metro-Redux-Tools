@@ -20,20 +20,7 @@ Mod tools for **Metro 2033 Redux** & **Metro Last Light Redux** (PC / PS4) — V
 
 ### Português
 
-Este fork adapta e corrige a ferramenta para uso real em **Linux** com a build nativa do Steam (**Steam Linux Runtime 1.0 / scout**), além de corrigir crashes do Mod Builder.
-
-#### Correções
-
-| Problema | Correção |
-|----------|----------|
-| Crash ao rolar o mouse (CustomTkinter + diálogos Tk) — `event.widget` como `str` | Frame scrollável seguro + handler de exceção com assinatura correta |
-| `ValueError` no Build Mod (`path_to_entry` com unpack errado) | Mapa `{rel: idx}` corrigido |
-| `content.vfx` patcheado fazia o jogo crashar em `vfs::package_registry::load_tree` | Writer passa a preservar a tabela final (`tail_raw`) depois do dir2 |
-| Crash em `LZ4_decompress_fast_withPrefix64k` ao carregar o mod | VFS0 de mod grava ficheiros em modo raw (`comp == decomp`), como a maioria dos ficheiros vanilla |
-| Rebuild sobre VFX já patcheado duplicava `content_mod.vfs0` | Reutiliza o slot do arquivo com o mesmo nome |
-| `.lng` compilado com tabela de glifos errada (`NORMAL`→`NOMRAL`) | Import/Build Mod usam a tabela vanilla da instalação Steam |
-
-#### Linux / Steam Linux Runtime 1.0
+Este fork adapta a ferramenta para **Linux** com a build nativa do Steam (**Steam Linux Runtime 1.0 / scout**).
 
 | Recurso | Descrição |
 |---------|-----------|
@@ -57,26 +44,11 @@ Basta colocar na **raiz** da pasta do jogo:
 
 Funciona quando o destino é o **mesmo título**, a **mesma versão/depot** e o **mesmo runtime** (ex.: Last Light Redux nativo Linux ↔ outra máquina igual). Antes de sobrescrever, guarde o `content.vfx` original dessa pasta (ou use *Verify integrity*). Não misture 2033 com Last Light, nem build nativa com Proton/Windows.
 
-#### Uso de IA
-
-Parte das alterações deste fork (diagnóstico de crashes, correções de VFX/VFS0, suporte Steam Linux Runtime e documentação) foi desenvolvida **com assistência de inteligência artificial** (Cursor / Composer), sempre revisto e validado em máquina real com a build nativa do Metro Last Light Redux.
+Parte das alterações deste fork foi desenvolvida **com assistência de IA** (Cursor / Composer), revista e validada na build nativa do Metro Last Light Redux.
 
 ### English
 
-This fork hardens the tool for **native Linux Steam** installs (**Steam Linux Runtime 1.0 / scout**) and fixes Mod Builder crashes.
-
-#### Fixes
-
-| Issue | Fix |
-|-------|-----|
-| Mouse-wheel crash (CustomTkinter + Tk dialogs) — `event.widget` as `str` | Safe scrollable frame + correct exception-handler signature |
-| `ValueError` in Build Mod (`path_to_entry` unpack) | Correct `{rel: idx}` map |
-| Patched `content.vfx` crashed in `vfs::package_registry::load_tree` | Writer preserves the trailing table (`tail_raw`) after dir2 |
-| Crash in `LZ4_decompress_fast_withPrefix64k` when loading the mod | Mod VFS0 stores files as raw (`comp == decomp`), like most vanilla files |
-| Rebuild on an already-patched VFX duplicated `content_mod.vfs0` | Reuses the archive slot with the same name |
-| `.lng` built with the wrong glyph table (`NORMAL`→`NOMRAL`) | Import/Build Mod use the Steam install’s vanilla table |
-
-#### Linux / Steam Linux Runtime 1.0
+This fork adapts the tool for **native Linux Steam** installs (**Steam Linux Runtime 1.0 / scout**).
 
 | Feature | Description |
 |---------|-------------|
@@ -100,9 +72,7 @@ Drop these two files into the **game root**:
 
 This works when the target is the **same title**, **same version/depot**, and **same runtime** (e.g. native Linux Last Light Redux ↔ another identical machine). Back up that folder’s original `content.vfx` first (or use *Verify integrity*). Do not mix 2033 with Last Light, or native with Proton/Windows.
 
-#### AI assistance
-
-Parts of this fork (crash diagnosis, VFX/VFS0 fixes, Steam Linux Runtime support, and documentation) were developed **with AI assistance** (Cursor / Composer), then reviewed and validated on a real machine against the native Metro Last Light Redux build.
+Parts of this fork were developed **with AI assistance** (Cursor / Composer), then reviewed and validated against native Metro Last Light Redux.
 
 ---
 
@@ -547,3 +517,23 @@ MIT License.
 ### ไทย
 
 สัญญาอนุญาต MIT
+
+---
+
+## Changelog
+
+### Português
+
+- **2026-12** — Import/Build Mod reencodam `.lng` com a tabela de glifos vanilla da instalação Steam (corrige texto trocado, ex. `NORMAL`→`NOMRAL`)
+- **2026-12** — Suporte Steam Linux Runtime 1.0: descoberta de installs, Install to game, backup `content.vfx.vanilla.bak`
+- **2026-12** — `content.vfx` preserva `tail_raw`; VFS0 de mod em raw (`comp == decomp`); reutiliza slot de `content_mod.vfs0`
+- **2026-12** — Correção do crash ao rolar o mouse (CustomTkinter) e do `ValueError` no Build Mod
+- **2026-12** — Export de fontes BC4 SDF (PS4) e BC1 (PC)
+
+### English
+
+- **2026-12** — Import/Build Mod re-encode `.lng` with the Steam install’s vanilla glyph table (fixes scrambled text, e.g. `NORMAL`→`NOMRAL`)
+- **2026-12** — Steam Linux Runtime 1.0 support: install discovery, Install to game, `content.vfx.vanilla.bak` backup
+- **2026-12** — `content.vfx` keeps `tail_raw`; mod VFS0 uses raw storage (`comp == decomp`); reuses `content_mod.vfs0` slot
+- **2026-12** — Fix mouse-wheel crash (CustomTkinter) and Build Mod `ValueError`
+- **2026-12** — BC4 SDF (PS4) and BC1 (PC) font texture export
