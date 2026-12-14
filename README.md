@@ -31,6 +31,7 @@ Este fork adapta e corrige a ferramenta para uso real em **Linux** com a build n
 | `content.vfx` patcheado fazia o jogo crashar em `vfs::package_registry::load_tree` | Writer passa a preservar a tabela final (`tail_raw`) depois do dir2 |
 | Crash em `LZ4_decompress_fast_withPrefix64k` ao carregar o mod | VFS0 de mod grava ficheiros em modo raw (`comp == decomp`), como a maioria dos ficheiros vanilla |
 | Rebuild sobre VFX já patcheado duplicava `content_mod.vfs0` | Reutiliza o slot do arquivo com o mesmo nome |
+| `.lng` compilado com tabela de glifos errada (`NORMAL`→`NOMRAL`) | Import/Build Mod usam a tabela vanilla da instalação Steam |
 
 #### Linux / Steam Linux Runtime 1.0
 
@@ -46,6 +47,15 @@ Este fork adapta e corrige a ferramenta para uso real em **Linux** com a build n
 1. Steam → propriedades do jogo → **Compatibility** → **Steam Linux Runtime 1.0 (scout)** (não force Proton).
 2. Na ferramenta: **Steam games** → abrir o install → Build Mod → **Install to game**.
 3. Os ficheiros ficam em `…/steamapps/common/Metro Last Light Redux/` (ou 2033).
+
+**Copiar o mod para outra instalação**
+
+Basta colocar na **raiz** da pasta do jogo:
+
+- `content_mod.vfs0`
+- `content.vfx` (o patcheado que referencia esse VFS0)
+
+Funciona quando o destino é o **mesmo título**, a **mesma versão/depot** e o **mesmo runtime** (ex.: Last Light Redux nativo Linux ↔ outra máquina igual). Antes de sobrescrever, guarde o `content.vfx` original dessa pasta (ou use *Verify integrity*). Não misture 2033 com Last Light, nem build nativa com Proton/Windows.
 
 #### Uso de IA
 
@@ -64,6 +74,7 @@ This fork hardens the tool for **native Linux Steam** installs (**Steam Linux Ru
 | Patched `content.vfx` crashed in `vfs::package_registry::load_tree` | Writer preserves the trailing table (`tail_raw`) after dir2 |
 | Crash in `LZ4_decompress_fast_withPrefix64k` when loading the mod | Mod VFS0 stores files as raw (`comp == decomp`), like most vanilla files |
 | Rebuild on an already-patched VFX duplicated `content_mod.vfs0` | Reuses the archive slot with the same name |
+| `.lng` built with the wrong glyph table (`NORMAL`→`NOMRAL`) | Import/Build Mod use the Steam install’s vanilla table |
 
 #### Linux / Steam Linux Runtime 1.0
 
@@ -79,6 +90,15 @@ This fork hardens the tool for **native Linux Steam** installs (**Steam Linux Ru
 1. Steam → game properties → **Compatibility** → **Steam Linux Runtime 1.0 (scout)** (do not force Proton).
 2. In the tool: **Steam games** → open the install → Build Mod → **Install to game**.
 3. Files live under `…/steamapps/common/Metro Last Light Redux/` (or 2033).
+
+**Copying the mod to another install**
+
+Drop these two files into the **game root**:
+
+- `content_mod.vfs0`
+- `content.vfx` (the patched one that points at that VFS0)
+
+This works when the target is the **same title**, **same version/depot**, and **same runtime** (e.g. native Linux Last Light Redux ↔ another identical machine). Back up that folder’s original `content.vfx` first (or use *Verify integrity*). Do not mix 2033 with Last Light, or native with Proton/Windows.
 
 #### AI assistance
 
@@ -188,8 +208,10 @@ python metro_redux_tools.py
 2. Extrair / editar ficheiros (ex.: `content/localization/stable_us.lng`).
 3. Colocar os ficheiros modificados numa pasta mantendo a mesma estrutura de pastas do jogo.
 4. **Mod Builder** → Scan → **Build Mod** → gera `content_mod.vfs0` + `content.vfx`.
-5. **Install to game** (ou copiar manualmente para a pasta Steam).
+5. **Install to game** (ou copiar `content_mod.vfs0` + `content.vfx` para a raiz da pasta Steam).
 6. No Linux nativo: lançar com **Steam Linux Runtime 1.0 (scout)**.
+
+Para outra máquina / outro install com as **mesmas** configs (mesmo jogo, mesma versão, mesmo runtime): copie só esses dois ficheiros para a raiz do destino. Faça backup do `content.vfx` original antes.
 
 Para reverter: restaure `content.vfx.vanilla.bak` (se existir) ou use **Verify integrity of game files** no Steam.
 
@@ -199,8 +221,10 @@ Para reverter: restaure `content.vfx.vanilla.bak` (se existir) ou use **Verify i
 2. Extract / edit files (e.g. `content/localization/stable_us.lng`).
 3. Put modified files in a folder keeping the same directory structure as the game.
 4. **Mod Builder** → Scan → **Build Mod** → creates `content_mod.vfs0` + `content.vfx`.
-5. **Install to game** (or copy manually into the Steam folder).
+5. **Install to game** (or copy `content_mod.vfs0` + `content.vfx` into the Steam game root).
 6. On native Linux: launch with **Steam Linux Runtime 1.0 (scout)**.
+
+For another machine / install with the **same** setup (same game, version, runtime): copy just those two files into the target root. Back up the original `content.vfx` first.
 
 To revert: restore `content.vfx.vanilla.bak` (if present) or use Steam **Verify integrity of game files**.
 
